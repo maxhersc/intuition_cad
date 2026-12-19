@@ -344,7 +344,7 @@ ledger row records (`providers.py`); `NVIDIA_*` settings likewise.
 | `AI_CAD_READ_KERNELS` | `2` | Copies of a design the MCP server reads from beside its own kernel (0 = none); `AI_CAD_SPEEDUPS=0` turns all of `SPEED.md` off. |
 | `AI_CAD_BUILD_RENDER` | unset | `1` draws the four views after every build again (into the run log); a build draws none since 2026-12-18 (`SPEED_BUILDS.md`). |
 | `AI_CAD_PRECOMPUTE_DELAY_S` | `2` | Seconds a design waits after a write before measuring ahead what `check` and `render` will ask; a call sooner cancels it. |
-| `AI_CAD_REQUEST_LOG` | unset | A file every kernel request is logged to (kind, query, seconds, kernel), for `tools/profile_tools.py`. |
+| `AI_CAD_REQUEST_LOG` | unset | Opt-in timing: a file with one JSON line per tool call (waiting apart from work) and per kernel request. Names, times and sizes only. `python3 tools/profile_tools.py --summary <file or folder>` says where the wall clock went. |
 | `AI_CAD_UPDATE_CHECK` | on (installed copy only) | `0` stops the installed server asking GitHub, at most once a day, whether a newer release exists (`updates.py`). |
 | `AI_CAD_RELEASES_API` | GitHub's `releases/latest` | Another URL to ask for the latest release (the tests use a local file). |
 | `AI_CAD_TELEMETRY` | on (installed copy only) | `0` stops the anonymous usage counts (`telemetry.py`, [PRIVACY.md](PRIVACY.md)); so does `DO_NOT_TRACK=1`, or `uvx intuition-cad telemetry off`. |

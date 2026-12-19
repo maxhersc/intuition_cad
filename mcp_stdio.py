@@ -47,6 +47,8 @@ import sys
 import threading
 import time
 
+import timing
+
 PROTOCOL_VERSION = "2025-06-18"
 
 #: Seconds between two heartbeats of a call that is still waiting (`beat`).
@@ -212,6 +214,18 @@ class StdioServer:
         content, is_error = self.call_tool(name, params.get("arguments") or {})
         return {"content": content, "isError": is_error}
 
+    def _timed(self, name, arguments):
+        """The timing record of one call (`timing.py`), or None when off. A
+        name that is no tool's is what the caller typed, so it is not logged."""
+        if not timing.path():
+            return None
+        try:
+            known = self._known(name)
+            query = (arguments or {}).get("query") if name in ("measure", "simulate") else None
+            return timing.begin(name if known else "unknown", query)
+        except Exception:    # noqa: BLE001 — a log never costs a call
+            return None
+
     def _known(self, name) -> bool:
         return name in {t["name"] for t in self.tool_list()}
 
@@ -228,6 +242,8 @@ class StdioServer:
         if msg_id is None:                     # a notification: no reply
             return None
         params = message.get("params") or {}
+        timed = (self._timed(params.get("name"), params.get("arguments"))
+                 if method == "tools/call" else None)
         try:
             if method == "initialize":
                 version = params.get("protocolVersion") or PROTOCOL_VERSION
@@ -242,13 +258,18 @@ class StdioServer:
                 result = {"tools": self.tool_list()}
             elif method == "tools/call":
                 if not self._known(params.get("name")):
+                    if timed is not None:
+                        timed.finish("error")
                     return error_reply(msg_id, -32602,
                                        f"unknown tool {params.get('name')!r}")
-                result = self._call(params)
+                with timing.within(timed):
+                    result = self._call(params)
             else:
                 return error_reply(msg_id, -32601, f"method not found: {method}")
         except Exception as exc:   # noqa: BLE001 — a tool error is a reply
             result = self._error_result(exc)
+        if timed is not None:
+            timed.finish("error" if result.get("isError") else "ok", result)
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
     # ── the loop ────────────────────────────────────────────────────────────
@@ -269,22 +290,31 @@ class StdioServer:
         threads: list[threading.Thread] = []
         guard = threading.Lock()                # lanes, inflight
 
-        def run_call(msg_id, params, ctx, lane, ticket):
+        def run_call(msg_id, params, ctx, lane, ticket, timed):
             name, arguments = params.get("name"), params.get("arguments") or {}
             began = False
             try:
                 if lane is not None:
+                    since = time.monotonic()
                     lane.wait(ticket)
+                    timing.waited("lane", since, timed)
                 if ctx.cancelled.is_set():
+                    if timed is not None:
+                        timed.finish("cancelled")
                     return                      # never started: no reply
                 began = True
                 _local.ctx = ctx
                 try:
-                    result = self._call(params)
+                    with timing.within(timed):
+                        result = self._call(params)
                 except Exception as exc:   # noqa: BLE001 — a tool error is a reply
                     result = self._error_result(exc)
                 finally:
                     _local.ctx = None
+                if timed is not None:
+                    # before the reply: a client that has it can read the line
+                    timed.finish("cancelled" if ctx.cancelled.is_set() else
+                                 "error" if result.get("isError") else "ok", result)
                 if ctx.cancelled.is_set():
                     return                      # the client gave up: drop it
                 write({"jsonrpc": "2.0", "id": msg_id, "result": result})
@@ -330,8 +360,12 @@ class StdioServer:
                 params = message.get("params") or {}
                 name = params.get("name")
                 if not self._known(name):
+                    timed = self._timed(name, None)
+                    if timed is not None:
+                        timed.finish("error")
                     write(error_reply(msg_id, -32602, f"unknown tool {name!r}"))
                     continue
+                timed = self._timed(name, params.get("arguments"))
                 token = (params.get("_meta") or {}).get("progressToken")
                 ctx = CallContext(msg_id, token, write)
                 try:
@@ -348,7 +382,7 @@ class StdioServer:
                     shared = False
                 ticket = lane.ticket(shared) if lane is not None else 0
                 thread = threading.Thread(
-                    target=run_call, args=(msg_id, params, ctx, lane, ticket),
+                    target=run_call, args=(msg_id, params, ctx, lane, ticket, timed),
                     name=f"mcp-call-{msg_id}", daemon=True)
                 threads.append(thread)
                 thread.start()

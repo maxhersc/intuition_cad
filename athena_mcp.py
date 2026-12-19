@@ -177,6 +177,7 @@ import one_agent  # noqa: E402
 import pipeline  # noqa: E402
 import runtime  # noqa: E402
 from mcp_stdio import StdioServer, text_block  # noqa: E402
+import timing  # noqa: E402
 import athena_research  # noqa: E402
 import research_arms  # noqa: E402
 import acceptance  # noqa: E402
@@ -1253,10 +1254,11 @@ class _SlotLock:
         self._readers = 0
 
     def __enter__(self):
-        self._lock.acquire()
-        with self._cv:
-            while self._readers:
-                self._cv.wait()
+        with timing.waiting("lock"):
+            self._lock.acquire()
+            with self._cv:
+                while self._readers:
+                    self._cv.wait()
         return self
 
     def __exit__(self, *exc):
@@ -1265,7 +1267,7 @@ class _SlotLock:
 
     @contextlib.contextmanager
     def shared(self):
-        with self._lock:                 # waits for an exclusive call
+        with timing.held(self._lock, "lock"):   # waits for an exclusive call
             with self._cv:
                 self._readers += 1
         try:
@@ -1714,7 +1716,7 @@ class AthenaServer(StdioServer):
                     if speedy:
                         self._here.carry = self._carry()
                     if shared and slot.state is None:
-                        with slot.open_lock:
+                        with timing.held(slot.open_lock, "lock"):
                             if slot.state is None:
                                 self._open("(no request given; opened by a tool call)")
                     blocks, bad = self._call_on(slot, name, arguments, arm)
@@ -1738,6 +1740,7 @@ class AthenaServer(StdioServer):
         poll = getattr(llm._call_hooks, "poll", None)
         progress = getattr(llm._call_hooks, "progress", None)
         mode = self.reads.snapshot_mode()
+        record = timing.current()
 
         def run(fn):
             with contextlib.ExitStack() as stack:
@@ -1745,6 +1748,7 @@ class AthenaServer(StdioServer):
                 if kernel is not None:
                     stack.enter_context(kernel_client.using(kernel))
                 stack.enter_context(self.reads.adopt(mode))
+                stack.enter_context(timing.within(record))
                 llm.use_design(design)
                 llm.set_call_hooks(poll, progress)
                 self._here.carry = run_with
@@ -1962,6 +1966,7 @@ class AthenaServer(StdioServer):
             state.ctx.refresh_state()
             if project_files.fingerprint(state.ctx.state) == built.get("fingerprint"):
                 slot.last_build = "unchanged"
+                timing.note("build_unchanged")
                 placed = self._placed_lines(built.get("uses") or {}, {})
                 imported = self._imported_lines(root, built.get("imports") or {}, [])
                 return (f"{rel} is unchanged since its last build (sha256 "
@@ -2993,7 +2998,8 @@ class AthenaServer(StdioServer):
             if slot.stack is None:
                 continue
             try:
-                with slot.lock, self._aim(slot):
+                # the server's own requests, nobody's call (`timing.py`)
+                with timing.background("close"), slot.lock, self._aim(slot):
                     self._close(slot)
             except Exception as exc:   # noqa: BLE001 — an epitaph never blocks exit
                 print(f"athena_mcp: could not close the run: {exc}", file=sys.stderr)

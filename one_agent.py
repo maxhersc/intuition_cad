@@ -72,6 +72,7 @@ import rewind_edit
 import recipe_runs
 import runtime
 import study
+import timing
 
 AGENT = "oneAgent"
 
@@ -1220,9 +1221,12 @@ class _Run:
         """A measurement a head start made (or is making: wait for it); the
         value is left in `_taken` and returned, None when there is none."""
         wait = self.pending.get(key)
-        while wait is not None and not wait.wait(0.25):
-            llm.raise_if_cancelled()
+        with timing.waiting("precompute"):
+            while wait is not None and not wait.wait(0.25):
+                llm.raise_if_cancelled()
         self._taken = self.precomputed.pop(key, None)
+        if self._taken is not None:
+            timing.note("precomputed")
         return self._taken
 
     def acceptance_line(self) -> str:

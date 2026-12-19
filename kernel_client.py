@@ -38,6 +38,7 @@ from pathlib import Path
 
 import paths
 import portable
+import timing
 
 ROOT = Path(__file__).resolve().parent
 KERNEL_MAIN = ROOT / "kernel" / "main.py"
@@ -425,13 +426,13 @@ class Kernel:
                 **fields) -> dict:
         """Send one request and wait for its answer (see `_request`). With
         `AI_CAD_REQUEST_LOG=<file>` each request is also appended there as one
-        JSON line (the kind, the query of a measure, how long it took and in
-        which kernel), which is what `tools/profile_tools.py` reads to say how
-        much of a tool's time was the kernel's."""
-        log = os.environ.get("AI_CAD_REQUEST_LOG")
-        if not log:
+        JSON line (`timing.py`: the kind, the query of a measure, how long it
+        waited for this kernel and how long it took), which is what
+        `tools/profile_tools.py` reads."""
+        if not timing.path():
             return self._request(kind, timeout=timeout, poll=poll, **fields)
         clock: list = []
+        asked = time.monotonic()
         try:
             return self._request(kind, timeout=timeout, poll=poll, _clock=clock, **fields)
         finally:
@@ -439,13 +440,12 @@ class Kernel:
                 # from when the kernel took the request, not from when it was
                 # asked (a request waits its turn behind the process's lock)
                 began, started = clock[0] if clock else (time.time(), time.monotonic())
-                row = {"t0": round(began, 3), "s": round(time.monotonic() - started, 3),
-                       "kind": kind, "design": fields.get("design"),
-                       "query": fields.get("query"), "kernel": id(self) % 100000,
-                       "pid": self.proc.pid if self.proc is not None else None,
-                       "thread": threading.current_thread().name}
-                with open(log, "a", encoding="utf-8") as handle:
-                    handle.write(json.dumps(row) + "\n")
+                timing.kernel_request(
+                    began, started, asked, kind=kind,
+                    design=timing.design_number(fields.get("design")),
+                    query=timing.query_name(fields.get("query")),
+                    kernel=id(self) % 100000,
+                    pid=self.proc.pid if self.proc is not None else None)
             except Exception:    # noqa: BLE001 — a log never costs a request
                 pass
 

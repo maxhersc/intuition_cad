@@ -39,6 +39,7 @@ import kernel_client
 import kernel_reads
 import llm
 import one_agent
+import timing
 
 
 class Job:
@@ -78,6 +79,11 @@ def start(server, slot, state) -> Job | None:
 
 
 def _run(server, slot, state, job: Job, snap: dict, items: list) -> None:
+    with timing.background("precompute"):
+        _job(server, slot, state, job, snap, items)
+
+
+def _job(server, slot, state, job: Job, snap: dict, items: list) -> None:
     reads = server.reads
     design = job.design
     lazy = server._kernel_of(design)
@@ -128,7 +134,8 @@ def delay_seconds() -> float:
 
 def _in_context(server, lazy, job: Job, poll, task) -> None:
     """Run one task on a pool thread with the job's design, copy-only reads."""
-    with llm.scoped_design(), kernel_client.using(lazy), \
+    with timing.background("precompute"), llm.scoped_design(), \
+            kernel_client.using(lazy), \
             server.reads.mode("copy", job.design, job.epoch):
         llm.use_design(job.design)
         llm.set_call_hooks(poll, None)

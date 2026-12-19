@@ -143,7 +143,9 @@ def rows(path):
     if Path(path).exists():
         for line in Path(path).read_text().splitlines():
             try:
-                out.append(json.loads(line))
+                row = json.loads(line)
+                if row.get("type", "kernel") == "kernel":   # not the tool calls
+                    out.append(row)
             except ValueError:
                 pass
     return out
